@@ -49,7 +49,7 @@ fi
 
 # --- board files ---------------------------------------------------------
 # The bring-up rootfs renamed the distribution session binaries and put
-# wrappers in front of them to force the Chinese locale and log the session.
+# wrappers in front of them to apply /etc/locale.conf and log the session.
 for b in gnome-session gnome-shell; do
 	if [ -f "$ROOT/usr/bin/$b" ] && [ ! -e "$ROOT/usr/bin/$b.real" ]; then
 		mv "$ROOT/usr/bin/$b" "$ROOT/usr/bin/$b.real"
@@ -90,20 +90,12 @@ cat >"$ROOT/etc/hosts" <<'HOSTS'
 127.0.0.1 localhost xun
 ::1 localhost
 HOSTS
-printf 'nameserver 223.5.5.5\nnameserver 1.1.1.1\n' >"$ROOT/etc/resolv.conf"
+printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' >"$ROOT/etc/resolv.conf"
 cat >"$ROOT/etc/fstab" <<'FSTAB'
 LABEL=tapas_root / ext4 defaults,noatime 0 1
 FSTAB
-cat >"$ROOT/etc/locale.conf" <<'LOCALE'
-LANG=zh_CN.UTF-8
-LC_ALL=zh_CN.UTF-8
-LOCALE
-cat >"$ROOT/etc/environment" <<'ENV'
-LANG=zh_CN.UTF-8
-LC_ALL=zh_CN.UTF-8
-ENV
-ln -sf /usr/share/zoneinfo/Asia/Shanghai "$ROOT/etc/localtime"
-echo Asia/Shanghai >"$ROOT/etc/timezone"
+# Idioma, fuso e teclado: ficam para depois que o AccountsService do xun
+# existir (set-locale.sh, mais abaixo).
 
 cat >"$ROOT/etc/inittab" <<'INITTAB'
 ::sysinit:/sbin/openrc sysinit
@@ -158,6 +150,10 @@ Icon=/home/xun/.face
 SystemAccount=false
 ACCOUNTS
 chmod 600 "$ROOT/var/lib/AccountsService/users/xun"
+
+# pt_BR, America/Sao_Paulo e teclado ABNT2 (mude com LOCALE/TZ_NAME/KB_LAYOUT)
+sh "$BASE/set-locale.sh" "$ROOT" "${LOCALE:-pt_BR.UTF-8}" \
+	"${TZ_NAME:-America/Sao_Paulo}" "${KB_LAYOUT:-br}"
 
 # --- SSH access ----------------------------------------------------------
 install -d -m 700 "$ROOT/root/.ssh"

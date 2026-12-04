@@ -27,7 +27,5 @@ idle-delay=uint32 300
 [org/gnome/desktop/screensaver]
 lock-enabled=false
 
-# Input method: US keyboard plus libpinyin, switched with Super+Space.
-[org/gnome/desktop/input-sources]
-sources=[('xkb', 'us'), ('ibus', 'libpinyin')]
-mru-sources=[('ibus', 'libpinyin'), ('xkb', 'us')]
+# Teclado: definido em 10-locale, gerado por build/set-locale.sh
+# (padrão ABNT2, 'br'). Antes: US + libpinyin.

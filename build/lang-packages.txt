@@ -1,4 +1,4 @@
-# Chinese translations for the packages installed by install-packages.txt
+# Translations (all languages, incl. pt_BR) for the packages installed by install-packages.txt
 accountsservice-lang
 appstream-lang
 at-spi2-core-lang
@@ -65,7 +65,6 @@ gtksourceview5-lang
 gvfs-lang
 gweather-locations-lang
 ibus-lang
-ibus-libpinyin-lang
 iso-codes-lang
 json-glib-lang
 libadwaita-lang

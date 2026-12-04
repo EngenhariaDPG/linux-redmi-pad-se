@@ -37,3 +37,4 @@ build/*
 !build/ucm2/
 !build/sensors/
 !build/firmware-from-rom.sh
+!build/set-locale.sh

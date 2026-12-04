@@ -9,6 +9,7 @@ descreve o que funciona. Este fork acrescenta:
 | **Rotação/brilho automáticos** pelos sensores do ADSP ([docs/SENSORS.md](docs/SENSORS.md)) | implementado, **falta testar no aparelho** |
 | **Firmware tirado da ROM oficial** (`build/firmware-from-rom.sh`): instalar sem root e sem dump | testado com ROM simulada |
 | **Imagem pronta pelo GitHub Actions** (`.github/workflows/image.yml`) | ainda não rodou de ponta a ponta |
+| **Português do Brasil**: idioma pt_BR, fuso de São Paulo, teclado ABNT2, sem o pinyin (`build/set-locale.sh`) | testado no rootfs, falta testar no aparelho |
 
 ## Instalação (uma vez só)
 
@@ -49,6 +50,7 @@ ficam preservados:
 | O quê | Como |
 | --- | --- |
 | Sensores | no tablet: `git pull && sh build/sensors/install-on-tablet.sh` |
+| Idioma/teclado (tablet instalado com a imagem chinesa) | no tablet: `sh build/set-locale.sh` e depois `./build/deploy-rootfs.sh`; reinicie |
 | Pacotes do Alpine | `apk update && apk upgrade` |
 | Kernel/drivers | `./build/deploy-boot.sh out/boot-xun.img`, que guarda o boot anterior para voltar ([docs/UPDATES.md](docs/UPDATES.md)) |
 | Arquivos do port | `./build/deploy-rootfs.sh` no tablet |

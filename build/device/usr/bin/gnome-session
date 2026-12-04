@@ -1,22 +1,37 @@
 #!/bin/sh
+# Wrapper do gnome-session: aplica o idioma do sistema e guarda o log da
+# sessão em /tmp/session.log. O binário real fica em gnome-session.real
+# (deploy-rootfs.sh o recoloca depois de um apk upgrade).
 [ -n "$XDG_RUNTIME_DIR" ] || export XDG_RUNTIME_DIR=/run/user/$(id -u)
-export LANG=zh_CN.UTF-8
-export LC_ALL=zh_CN.UTF-8
-export LANGUAGE=zh_CN:zh
+
+# Idioma: /etc/locale.conf, escrito por build/set-locale.sh (padrão pt_BR).
+# Antes era fixo em zh_CN aqui.
+LANG=pt_BR.UTF-8
+LC_ALL=pt_BR.UTF-8
+LANGUAGE=pt_BR:pt
+# shellcheck disable=SC1091
+[ -r /etc/locale.conf ] && . /etc/locale.conf
+export LANG LC_ALL LANGUAGE
+
+# O IBus continua sendo o gerenciador de entrada do GNOME (teclado virtual,
+# acentos); só não há mais o pinyin como fonte padrão.
 export GTK_IM_MODULE=ibus
 export QT_IM_MODULE=ibus
 export XMODIFIERS=@im=ibus
-# An old user dconf database can pin the input sources to the US layout;
-# make sure the pinyin engine is present before GNOME starts.
+
+# Quem já usou a imagem chinesa tem o pinyin salvo no dconf do usuário, que
+# vence o padrão do sistema: troca pelo layout do sistema (10-locale).
 if command -v gsettings >/dev/null 2>&1; then
 	current=$(gsettings get org.gnome.desktop.input-sources sources 2>/dev/null)
 	case "$current" in
-	*libpinyin*) ;;
-	*)
+	*libpinyin*)
+		layout=$(sed -n "s/^sources=\[('xkb', '\([^']*\)')\]/\1/p" \
+			/etc/dconf/db/local.d/10-locale 2>/dev/null)
+		layout=${layout:-br}
 		gsettings set org.gnome.desktop.input-sources sources \
-			"[('xkb', 'us'), ('ibus', 'libpinyin')]" 2>/dev/null || true
+			"[('xkb', '$layout')]" 2>/dev/null || true
 		gsettings set org.gnome.desktop.input-sources mru-sources \
-			"[('ibus', 'libpinyin'), ('xkb', 'us')]" 2>/dev/null || true
+			"[('xkb', '$layout')]" 2>/dev/null || true
 		;;
 	esac
 fi

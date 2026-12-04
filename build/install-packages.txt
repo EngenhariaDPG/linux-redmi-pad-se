@@ -72,7 +72,6 @@ file-roller
 gnome-usage
 # Input methods and fonts
 ibus
-ibus-libpinyin
 font-noto-cjk
 font-noto
 font-noto-emoji
