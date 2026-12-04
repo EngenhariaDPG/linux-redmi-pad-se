@@ -16,9 +16,11 @@ mkdir -p "$SRC/patches" "$DL" "$ROOT/tools/bin" "$ROOT/tapas-images" \
 	"$ROOT/rootfs-work"
 
 KERNEL=7.2.1
-KERNEL_URL="https://mirrors.tuna.tsinghua.edu.cn/kernel/v7.x/linux-$KERNEL.tar.xz"
+# Os espelhos podem ser trocados por variáveis de ambiente (o GitHub Actions
+# usa os oficiais, mais rápidos fora da China).
+KERNEL_URL=${KERNEL_URL:-"https://mirrors.tuna.tsinghua.edu.cn/kernel/v7.x/linux-$KERNEL.tar.xz"}
 SM6225_URL="https://gitlab.postmarketos.org/sm6225-mainline/kernels/linux-v.$KERNEL"
-ALPINE_URL="https://mirrors.tuna.tsinghua.edu.cn/alpine/latest-stable"
+ALPINE_URL=${ALPINE_URL:-"https://mirrors.tuna.tsinghua.edu.cn/alpine/latest-stable"}
 
 # Commits of the sm6225-mainline stable-sm6225 branch that the plain kernel
 # tarball needs to support xun, applied in this order. They are SM6225 SoC

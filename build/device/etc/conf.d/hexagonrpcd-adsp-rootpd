@@ -1,0 +1,4 @@
+# Usado pelo /etc/init.d/hexagonrpcd-adsp-rootpd (pacote hexagonrpcd-openrc).
+# Sem o -R apontando para os arquivos do próprio tablet o ADSP reinicia a
+# cada poucos segundos, então este caminho é obrigatório.
+hexagonrpcd_fw_dir=/usr/share/qcom/sm6225/Xiaomi/xun

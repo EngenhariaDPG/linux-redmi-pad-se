@@ -1,0 +1,51 @@
+# Compila o hexagonrpcd com o patch do xun (build/sensors/hexagonrpcd) e
+# publica os .apk no release "sensores", de onde o
+# build/sensors/install-on-tablet.sh baixa quando não há build local.
+name: hexagonrpcd (sensores)
+
+on:
+  push:
+    paths:
+      - "build/sensors/**"
+      - ".github/workflows/sensors.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write   # para atualizar o release "sensores"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # contêiner Alpine aarch64 roda via qemu-user
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Compilar
+        run: ./build/sensors/build-hexagonrpcd.sh
+
+      - name: Juntar os pacotes
+        run: |
+          mkdir -p dist
+          find build/out/apk -name 'hexagonrpcd-*0.4.0-r50.apk' \
+            ! -name '*-doc-*' -exec cp {} dist/ \;
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hexagonrpcd-xun
+          path: dist/*.apk
+
+      # Só da branch principal: o release é o que os tablets baixam
+      - name: Publicar no release "sensores"
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view sensores >/dev/null 2>&1 ||
+            gh release create sensores --title "Sensores (hexagonrpcd do xun)" \
+              --notes "Pacotes usados por build/sensors/install-on-tablet.sh. Gerado pelo workflow sensors.yml."
+          gh release upload sensores dist/*.apk --clobber

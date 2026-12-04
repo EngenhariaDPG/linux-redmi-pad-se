@@ -1,0 +1,103 @@
+# Gera as imagens de instalação (boot_b + userdata) a partir da ROM fastboot
+# OFICIAL da Xiaomi, para quem não tem um dump do próprio tablet.
+#
+# Rode em Actions > "Imagem de instalação" > Run workflow e informe:
+#   rom_url    link .tgz da ROM fastboot da MESMA versão do seu tablet
+#   ssh_pubkey sua chave pública SSH (conteúdo de ~/.ssh/id_ed25519.pub)
+#
+# ATENÇÃO: as imagens contêm firmware proprietário da Xiaomi tirado da ROM.
+# Num repositório público, artefatos podem ser baixados por qualquer conta
+# do GitHub; por isso ficam só 2 dias. Baixe e apague depois.
+name: Imagem de instalação
+
+on:
+  workflow_dispatch:
+    inputs:
+      rom_url:
+        description: "URL da ROM fastboot oficial (.tgz) da mesma versão do tablet"
+        required: true
+      ssh_pubkey:
+        description: "Sua chave pública SSH (para entrar no tablet pelo cabo USB)"
+        required: true
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    env:
+      # espelhos oficiais (os padrões do projeto são chineses)
+      KERNEL_URL: https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.1.tar.xz
+      ALPINE_URL: https://dl-cdn.alpinelinux.org/alpine/v3.24
+      MIRROR: https://dl-cdn.alpinelinux.org/alpine/v3.24
+    steps:
+      - uses: actions/checkout@v4
+
+      # O runner tem ~14 GB livres; kernel + ROM + rootfs precisam de ~35 GB
+      - name: Liberar espaço em disco
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune --all --force
+          df -h /
+
+      - name: Dependências do host
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm make bc flex bison libssl-dev \
+            libelf-dev cpio python3 m4 alsa-utils e2fsprogs curl git \
+            android-sdk-libsparse-utils
+
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      # A chave passa por variável de ambiente, nunca interpolada no script
+      - name: Chave SSH
+        env:
+          SSH_PUBKEY: ${{ inputs.ssh_pubkey }}
+        run: |
+          mkdir -p build/ssh
+          printf '%s\n' "$SSH_PUBKEY" > build/ssh/xun_key.pub
+          ssh-keygen -l -f build/ssh/xun_key.pub
+
+      # Firmware: baixa a ROM em streaming e extrai só NON-HLOS, BTFM e super
+      - name: Firmware da ROM oficial
+        env:
+          ROM_URL: ${{ inputs.rom_url }}
+        run: |
+          mkdir -p build/work/rom/images
+          curl -fL --retry 3 "$ROM_URL" |
+            tar -xz -C build/work/rom/images --strip-components=2 --wildcards \
+              '*/images/NON-HLOS.bin' '*/images/BTFM.bin' '*/images/super.img'
+          # roda o script num Alpine x86_64 (lpunpack, simg2img, erofs-utils)
+          docker run --rm --platform linux/amd64 -v "$PWD/build:/build" alpine:3.24 \
+            sh /build/firmware-from-rom.sh /build/work/rom/images
+          sudo rm -rf build/work/rom
+          sudo chown -R "$(id -u):$(id -g)" build/firmware
+          df -h /
+
+      - name: Fontes (kernel, tapas, Alpine)
+        run: ./build/fetch-sources.sh
+
+      - name: Topologia de áudio
+        run: ./build/mktplg.sh
+
+      - name: Kernel e boot image
+        run: ./build/build-xun.sh
+
+      - name: hexagonrpcd do xun (sensores)
+        run: ./build/sensors/build-hexagonrpcd.sh
+
+      - name: Rootfs Alpine + GNOME
+        run: |
+          rm -rf build/src build/work/kernel-out   # libera espaço do kernel
+          ./build/make-install-image.sh
+          xz -T0 -6 build/out/xun-install.img.sparse
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xun-imagens
+          retention-days: 2
+          path: |
+            build/out/boot-xun.img
+            build/out/xun-install.img.sparse.xz

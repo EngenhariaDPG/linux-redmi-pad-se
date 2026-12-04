@@ -83,3 +83,13 @@ linux-firmware-qcom
 # Media codecs for Showtime and Firefox
 gst-libav
 gst-plugins-ugly
+
+# Sensores pelo ADSP (acelerômetro/luz, docs/SENSORS.md). O hexagonrpcd do
+# Alpine é trocado pelo do xun (build/sensors) quando ele foi compilado.
+hexagonrpcd
+hexagonrpcd-openrc
+hexagonrpcd-udev
+libssc
+iio-sensor-proxy
+iio-sensor-proxy-openrc
+android-tools-lpunpack

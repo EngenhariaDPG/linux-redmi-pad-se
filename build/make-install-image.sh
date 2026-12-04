@@ -27,6 +27,7 @@ docker run --rm --platform linux/arm64 \
 	-v "$BASE:/build" -w /build \
 	-e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
 	-e IMG="/build/$IMG_REL" -e SIZE="$SIZE" \
+	${MIRROR:+-e MIRROR="$MIRROR"} \
 	alpine:3.24 /bin/sh /build/install-image-inner.sh
 
 img2simg "$IMG" "$IMG.sparse"

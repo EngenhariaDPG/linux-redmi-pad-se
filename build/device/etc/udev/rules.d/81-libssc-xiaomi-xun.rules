@@ -1,0 +1,12 @@
+# Sensores do Redmi Pad SE (xun) atrás do ADSP (Qualcomm SSC, lidos pelo libssc).
+#
+# A regra padrão do iio-sensor-proxy só anuncia "ssc-light ssc-compass" no
+# /dev/fastrpc-adsp; o acelerômetro (MiraMEMS mir3da) precisa ser declarado
+# aqui. O tablet não tem bússola; se a luz não existir no SSC, o
+# iio-sensor-proxy simplesmente não a encontra.
+#
+# A matriz de montagem (ACCEL_MOUNT_MATRIX), que faz a rotação automática
+# seguir o lado certo, NÃO fica aqui: `xun-sensors calibrate` grava em
+# 82-xun-accel-mount-matrix.rules, para que uma atualização dos arquivos do
+# port não apague a calibração.
+SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp", ENV{IIO_SENSOR_PROXY_TYPE}+="ssc-accel"

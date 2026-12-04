@@ -34,6 +34,19 @@ apk --root "$ROOT" --arch aarch64 --allow-untrusted \
 	add $PKGS
 rm -rf "$ROOT/var/cache/apk"
 
+# hexagonrpcd com o patch do xun (sensores, docs/SENSORS.md), se já foi
+# compilado por build/sensors/build-hexagonrpcd.sh. Substitui o do Alpine;
+# o pkgrel 50 evita que um `apk upgrade` volte para a versão sem patch.
+XUN_APKS=$(find "$BASE/out/apk" -name 'hexagonrpcd-*0.4.0-r50.apk' \
+	! -name '*-doc-*' 2>/dev/null | sort)
+if [ -n "$XUN_APKS" ]; then
+	# shellcheck disable=SC2086
+	apk --root "$ROOT" --arch aarch64 --allow-untrusted --no-network \
+		add $XUN_APKS
+else
+	echo "aviso: hexagonrpcd do xun não compilado; sensores podem não iniciar" >&2
+fi
+
 # --- board files ---------------------------------------------------------
 # The bring-up rootfs renamed the distribution session binaries and put
 # wrappers in front of them to force the Chinese locale and log the session.
@@ -44,7 +57,7 @@ for b in gnome-session gnome-shell; do
 done
 cp -a "$BASE/device/." "$ROOT/"
 chmod 755 "$ROOT"/etc/local.d/*.start "$ROOT"/usr/local/bin/time-sync \
-	"$ROOT"/usr/libexec/elogind/system-sleep/*.sh
+	"$ROOT"/usr/libexec/elogind/system-sleep/*.sh "$ROOT"/usr/bin/xun-sensors
 
 mkdir -p "$ROOT/usr/share/alsa/ucm2"
 cp -a "$BASE/ucm2/." "$ROOT/usr/share/alsa/ucm2/"
@@ -61,7 +74,9 @@ chown -R root:root "$ROOT/etc/local.d" "$ROOT/etc/dconf" \
 	"$ROOT/etc/xdg" "$ROOT/etc/greetd" "$ROOT/etc/dnsmasq-xun.conf" \
 	"$ROOT/usr/local" "$ROOT/usr/libexec/elogind" \
 	"$ROOT/usr/share/alsa/ucm2" "$ROOT/lib/firmware" \
-	"$ROOT/usr/bin/gnome-session" "$ROOT/usr/bin/gnome-shell"
+	"$ROOT/usr/bin/gnome-session" "$ROOT/usr/bin/gnome-shell" \
+	"$ROOT/usr/bin/xun-sensors" "$ROOT/etc/xun" "$ROOT/etc/conf.d" \
+	"$ROOT/etc/udev/rules.d"
 # cp -a also copied the directory attributes of build/device/etc and
 # build/device/usr onto /etc and /usr themselves.
 chown root:root "$ROOT/etc" "$ROOT/usr" "$ROOT/usr/bin" "$ROOT/usr/local"

@@ -218,4 +218,5 @@ Wi-Fi (WCN3990, NetworkManager), Bluetooth (QCA over UART), eMMC, SD, USB
 gauge (SH366101), speaker audio (WCD937x, four FS1815 amplifiers, UCM routing),
 charging (BQ2589X through the bq25890 driver, upower line power).
 
-Not ported yet: suspend/resume, sensors, cameras, USB Power Delivery.
+Not ported yet: cameras, USB Power Delivery. Deep suspend works (see the
+README); sensors are in progress in [`SENSORS.md`](SENSORS.md).

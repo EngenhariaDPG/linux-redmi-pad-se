@@ -1,0 +1,490 @@
+#!/bin/sh
+# xun-sensors — acelerômetro (rotação automática) e sensor de luz do
+# Redmi Pad SE (xun) no Linux.
+#
+# Como funciona
+# -------------
+# No xun os sensores NÃO ficam num barramento I²C do processador: eles são
+# lidos pelo "Sensor Core" (SSC) que roda dentro do ADSP, o mesmo DSP que já
+# cuida do áudio. Para o SSC funcionar, o Linux precisa:
+#
+#   1. /dev/fastrpc-adsp  (kernel: QCOM_FASTRPC, já ligado no config do port)
+#   2. hexagonrpcd        entrega ao ADSP os arquivos que ele pede durante o
+#                         boot do "sensor PD": bibliotecas do DSP, configs
+#                         JSON dos sensores, o registro (registry) e socinfo.
+#                         Esses arquivos são do PRÓPRIO tablet; este script
+#                         monta a árvore lendo as partições do Android
+#                         (somente leitura, nada é gravado nelas).
+#   3. libssc             fala com o SSC por QRTR/QMI.
+#   4. iio-sensor-proxy   expõe os sensores no D-Bus (net.hadess.SensorProxy);
+#                         o GNOME usa isso para girar a tela e ajustar o brilho.
+#
+# O mesmo caminho já funciona em tablets com o SoC irmão SM6115 (Lenovo
+# TB-J606F, Samsung Galaxy Tab A7, F(x)tec Pro1-X).
+#
+# Uso
+# ---
+#   xun-sensors boot        chamado por /etc/local.d/65-sensors.start
+#   xun-sensors extract [--force]  (re)monta a árvore do hexagonrpcd
+#   xun-sensors start | stop | restart | status
+#   xun-sensors calibrate   descobre a matriz de montagem do acelerômetro
+#   xun-sensors diag        junta logs num .tar.gz para enviar
+#
+# Segurança
+# ---------
+# Se o ADSP começar a cair depois que o hexagonrpcd sobe (o que também mata o
+# som), o script para os serviços e grava /var/lib/xun/sensors-disabled para
+# não repetir no próximo boot. Para tentar de novo: xun-sensors start --force
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+CONF=/etc/xun/sensors.conf
+XUN_SENSORS=1
+XUN_SENSORS_ROOTPD=0
+XUN_SENSORS_ROOT=/usr/share/qcom/sm6225/Xiaomi/xun
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+
+ROOT=$XUN_SENSORS_ROOT
+STATE=/var/lib/xun
+DISABLED=$STATE/sensors-disabled
+LOG=/var/log/xun-sensors.log
+FASTRPC=/dev/fastrpc-adsp
+MATRIX_RULE=/etc/udev/rules.d/82-xun-accel-mount-matrix.rules
+# Só para testar fora do tablet (CI/contêiner); no tablet ficam os padrões.
+COMPAT=${XUN_COMPAT_FILE:-/proc/device-tree/compatible}
+SOC0=${XUN_SOC0:-/sys/devices/soc0}
+
+# --------------------------------------------------------------- utilidades
+
+# log <mensagem>: vai para o arquivo de log, para o kmsg (aparece no dmesg,
+# útil quando o boot trava) e para a tela se houver terminal.
+log() {
+	msg="xun-sensors: $*"
+	echo "$(date '+%F %T') $msg" >>"$LOG" 2>/dev/null
+	echo "$msg" >/dev/kmsg 2>/dev/null
+	[ -t 1 ] && echo "$msg"
+	return 0
+}
+
+die() {
+	log "ERRO: $*"
+	exit 1
+}
+
+# part <nome>: caminho do dispositivo de bloco de uma partição GPT pelo nome
+# (PARTNAME), com ou sem os links de /dev/disk/by-partlabel.
+part() {
+	if [ -b "/dev/disk/by-partlabel/$1" ]; then
+		echo "/dev/disk/by-partlabel/$1"
+		return 0
+	fi
+	for u in /sys/class/block/*/uevent; do
+		if grep -qx "PARTNAME=$1" "$u" 2>/dev/null; then
+			echo "/dev/$(sed -n 's/^DEVNAME=//p' "$u")"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# empty <dir>...: verdadeiro se ALGUM dos diretórios não tem arquivos
+empty() {
+	for d in "$@"; do
+		[ -n "$(ls -A "$d" 2>/dev/null)" ] || return 0
+	done
+	return 1
+}
+
+# mount_ro <dispositivo ou imagem> <ponto>: monta somente leitura, sem
+# replay de journal (noload) para não tocar nem no journal do ext4.
+# Tenta ext4 e erofs (o vendor/odm do HyperOS costuma ser erofs).
+mount_ro() {
+	opts=ro,nodev,nosuid,noexec
+	[ -f "$1" ] && opts=$opts,loop
+	mount -t ext4 -o "$opts,noload" "$1" "$2" 2>/dev/null && return 0
+	mount -t erofs -o "$opts" "$1" "$2" 2>/dev/null && return 0
+	mount -t vfat -o "$opts" "$1" "$2" 2>/dev/null && return 0
+	return 1
+}
+
+# copytree <origem> <destino>: copia uma pasta inteira (por cima do que
+# houver) e deixa tudo legível para o usuário fastrpc do hexagonrpcd.
+copytree() {
+	empty "$1" && return 1
+	mkdir -p "$2"
+	cp -R "$1/." "$2/" || return 1
+	chmod -R a+rX,go-w "$2"
+	return 0
+}
+
+# adsp_crashes: quantas vezes o kernel registrou queda do ADSP desde o boot.
+# O ADSP do SM6225 é o remoteproc em a400000.
+adsp_crashes() {
+	dmesg 2>/dev/null | grep -c 'crash detected in a400000\|a400000.remoteproc: fatal error'
+}
+
+# has_accel: o iio-sensor-proxy já encontrou o acelerômetro?
+has_accel() {
+	gdbus call --system --dest net.hadess.SensorProxy \
+		--object-path /net/hadess/SensorProxy \
+		--method org.freedesktop.DBus.Properties.Get \
+		net.hadess.SensorProxy HasAccelerometer 2>/dev/null | grep -q true
+}
+
+# ------------------------------------------------------------------ extract
+#
+# Monta em $ROOT a árvore que o hexagonrpcd entrega ao ADSP, no layout
+# "plano" que o rpcd_builder.c do hexagonrpcd espera:
+#
+#   dsp/adsp/              <- partição dsp_a  (pasta adsp/)
+#   sensors/config/        <- vendor_a e odm_a (etc/sensors/config/)
+#   sensors/sns_reg.conf   <- vendor_a        (etc/sensors/sns_reg_config)
+#   sensors/registry/      <- persist         (sensors/registry/registry/)
+#   sensors/sns_reg_version<- persist         (sensors/registry/sns_reg_version)
+#   socinfo/               <- /sys/devices/soc0 (+ campos fixos do Android)
+#
+# vendor e odm ficam dentro da partição dinâmica "super": o lpunpack
+# (android-tools-lpunpack) extrai só a imagem necessária para /var/tmp.
+cmd_extract() {
+	force=0
+	[ "${1:-}" = "--force" ] && force=1
+
+	# só no tablet: evita rodar no contêiner que gera a imagem
+	grep -q "xiaomi,xun" "$COMPAT" 2>/dev/null ||
+		die "não é um Redmi Pad SE (xiaomi,xun); nada a fazer"
+
+	if [ $force = 1 ]; then
+		log "extract --force: apagando $ROOT"
+		rm -rf "$ROOT"
+	fi
+	mkdir -p "$ROOT" "$STATE"
+
+	TMP=$(mktemp -d /var/tmp/xun-sensors.XXXXXX) || die "sem /var/tmp"
+	MNT=$TMP/mnt
+	mkdir -p "$MNT"
+	# limpeza garantida mesmo se o script for interrompido
+	trap 'mountpoint -q "$MNT" && umount "$MNT"; rm -rf "$TMP"' EXIT INT TERM
+
+	# --- 1. bibliotecas do DSP (partição dsp_a, ext4) ---------------------
+	if empty "$ROOT/dsp/adsp"; then
+		for p in dsp_a dsp_b dsp; do
+			dev=$(part "$p") || continue
+			mount_ro "$dev" "$MNT" || continue
+			copytree "$MNT/adsp" "$ROOT/dsp/adsp" && log "dsp/adsp <- $p"
+			umount "$MNT"
+			empty "$ROOT/dsp/adsp" || break
+		done
+	fi
+
+	# --- 2. registro de sensores (partição persist) -----------------------
+	if empty "$ROOT/sensors/registry" || [ ! -s "$ROOT/sensors/sns_reg_version" ]; then
+		if dev=$(part persist) && mount_ro "$dev" "$MNT"; then
+			reg=$MNT/sensors/registry/registry
+			# layout diferente? procura a pasta registry/registry
+			[ -d "$reg" ] || reg=$(find "$MNT" -maxdepth 5 -type d \
+				-path '*sensors/registry/registry' 2>/dev/null | head -n1)
+			if [ -n "$reg" ] && copytree "$reg" "$ROOT/sensors/registry"; then
+				log "sensors/registry <- persist:${reg#"$MNT"}"
+			fi
+			ver=$(dirname "${reg:-$MNT/sensors/registry/x}")/sns_reg_version
+			if [ -s "$ver" ]; then
+				cp "$ver" "$ROOT/sensors/sns_reg_version"
+				log "sensors/sns_reg_version <- persist"
+			fi
+			umount "$MNT"
+		else
+			log "partição persist não encontrada ou não montou"
+		fi
+	fi
+
+	# --- 3. configs JSON dos sensores (vendor_a/odm_a dentro de super) ----
+	if empty "$ROOT/sensors/config" || [ ! -s "$ROOT/sensors/sns_reg.conf" ]; then
+		super=$(part super) || super=""
+		if [ -z "$super" ]; then
+			log "partição super não encontrada"
+		elif ! command -v lpunpack >/dev/null; then
+			log "lpunpack ausente: apk add android-tools-lpunpack"
+		else
+			# Android fica no slot A neste port; _b é só reserva.
+			for p in vendor_a odm_a vendor_b odm_b; do
+				lpunpack -p "$p" "$super" "$TMP" >/dev/null 2>&1 || continue
+				img=$TMP/$p.img
+				[ -s "$img" ] || continue
+				if mount_ro "$img" "$MNT"; then
+					if copytree "$MNT/etc/sensors/config" "$ROOT/sensors/config"; then
+						log "sensors/config <- $p"
+					fi
+					if [ ! -s "$ROOT/sensors/sns_reg.conf" ] &&
+						[ -s "$MNT/etc/sensors/sns_reg_config" ]; then
+						cp "$MNT/etc/sensors/sns_reg_config" "$ROOT/sensors/sns_reg.conf"
+						log "sensors/sns_reg.conf <- $p"
+					fi
+					# alguns aparelhos guardam as libs do DSP no vendor
+					if empty "$ROOT/dsp/adsp" && copytree "$MNT/dsp/adsp" "$ROOT/dsp/adsp"; then
+						log "dsp/adsp <- $p:/dsp/adsp"
+					fi
+					umount "$MNT"
+				fi
+				rm -f "$img"
+				# os dois do slot A bastam quando já temos tudo
+				case "$p" in odm_a)
+					empty "$ROOT/sensors/config" || [ ! -s "$ROOT/sensors/sns_reg.conf" ] || break ;;
+				esac
+			done
+		fi
+	fi
+
+	# --- 4. socinfo -------------------------------------------------------
+	# O ADSP lê estes campos como o Android os expunha. soc_id/revision vêm
+	# do kernel; o resto é fixo (a placa do xun se apresenta como IDP).
+	if [ ! -s "$ROOT/socinfo/soc_id" ] && [ -s "$SOC0/soc_id" ]; then
+		mkdir -p "$ROOT/socinfo"
+		cat "$SOC0/soc_id" >"$ROOT/socinfo/soc_id"
+		cat "$SOC0/revision" >"$ROOT/socinfo/revision"
+		echo IDP >"$ROOT/socinfo/hw_platform"
+		echo 65536 >"$ROOT/socinfo/platform_version"
+		echo Unknown >"$ROOT/socinfo/platform_subtype"
+		log "socinfo <- $SOC0"
+	fi
+
+	chmod -R a+rX,go-w "$ROOT" 2>/dev/null
+	tree_ok && { log "árvore completa em $ROOT"; return 0; }
+	tree_report
+	return 1
+}
+
+# tree_ok: a árvore tem tudo que o sensor PD precisa?
+tree_ok() {
+	! empty "$ROOT/dsp/adsp" "$ROOT/sensors/config" "$ROOT/sensors/registry" &&
+		[ -s "$ROOT/sensors/sns_reg.conf" ] && [ -s "$ROOT/socinfo/soc_id" ]
+}
+
+# tree_report: diz o que falta (vai para o log e para o diag)
+tree_report() {
+	for d in dsp/adsp sensors/config sensors/registry; do
+		empty "$ROOT/$d" && log "FALTA: $ROOT/$d/"
+	done
+	for f in sensors/sns_reg.conf sensors/sns_reg_version socinfo/soc_id; do
+		[ -s "$ROOT/$f" ] || log "FALTA: $ROOT/$f"
+	done
+	return 0
+}
+
+# ------------------------------------------------------------ start / stop
+
+cmd_start() {
+	if [ "${1:-}" = "--force" ]; then
+		rm -f "$DISABLED"
+	fi
+	[ -e "$DISABLED" ] && die "desativado após queda do ADSP ($DISABLED); use: xun-sensors start --force"
+
+	# o ADSP sobe no boot por causa do áudio; o nó do FastRPC aparece logo depois
+	for _ in $(seq 30); do
+		[ -e "$FASTRPC" ] && break
+		sleep 1
+	done
+	[ -e "$FASTRPC" ] || die "$FASTRPC não existe (ADSP parado? kernel sem FASTRPC?)"
+
+	tree_ok || cmd_extract || die "árvore incompleta; veja $LOG"
+
+	before=$(adsp_crashes)
+	if [ "$XUN_SENSORS_ROOTPD" = 1 ]; then
+		rc-service hexagonrpcd-adsp-rootpd start >/dev/null 2>&1
+		log "hexagonrpcd root PD iniciado"
+	fi
+	rc-service hexagonrpcd-adsp-sensorspd start >/dev/null 2>&1 ||
+		die "hexagonrpcd-adsp-sensorspd não iniciou (pacote hexagonrpcd-openrc instalado?)"
+	log "hexagonrpcd sensor PD iniciado (raiz $ROOT)"
+	touch /run/xun-sensors.running
+
+	# Vigia o ADSP por 20 s: duas quedas = loop. Para tudo antes que o
+	# áudio e o boot fiquem instáveis.
+	for _ in $(seq 20); do
+		sleep 1
+		if [ $(($(adsp_crashes) - before)) -ge 2 ]; then
+			cmd_stop
+			date >"$DISABLED"
+			die "ADSP caiu em loop com o sensor PD; sensores desativados (veja xun-sensors diag)"
+		fi
+	done
+
+	# O SSC pode levar até ~2 min no primeiro boot (o ADSP reconstrói o
+	# registro). O iio-sensor-proxy só procura sensores ao iniciar, então é
+	# reiniciado até achar o acelerômetro.
+	for _ in $(seq 12); do
+		rc-service iio-sensor-proxy restart >/dev/null 2>&1
+		sleep 10
+		if has_accel; then
+			log "acelerômetro disponível no iio-sensor-proxy"
+			return 0
+		fi
+	done
+	log "iio-sensor-proxy não achou o acelerômetro em 2 min (rode: xun-sensors diag)"
+	return 1
+}
+
+cmd_stop() {
+	rc-service iio-sensor-proxy stop >/dev/null 2>&1
+	rc-service hexagonrpcd-adsp-sensorspd stop >/dev/null 2>&1
+	rc-service hexagonrpcd-adsp-rootpd stop >/dev/null 2>&1
+	rm -f /run/xun-sensors.running
+	log "sensores parados"
+}
+
+cmd_status() {
+	echo "config:        $CONF (XUN_SENSORS=$XUN_SENSORS ROOTPD=$XUN_SENSORS_ROOTPD)"
+	[ -e "$DISABLED" ] && echo "DESATIVADO:    $(cat "$DISABLED") (queda do ADSP)"
+	echo "fastrpc:       $(ls -l $FASTRPC 2>/dev/null || echo ausente)"
+	if tree_ok; then echo "árvore:        completa ($ROOT)"; else echo "árvore:        INCOMPLETA"; tree_report; fi
+	for s in hexagonrpcd-adsp-sensorspd hexagonrpcd-adsp-rootpd iio-sensor-proxy; do
+		printf '%-14s %s\n' "$s:" "$(rc-service "$s" status 2>&1 | tail -n1)"
+	done
+	echo "quedas do ADSP desde o boot: $(adsp_crashes)"
+	if has_accel; then echo "acelerômetro:  sim"; else echo "acelerômetro:  não"; fi
+	[ -e "$MATRIX_RULE" ] && echo "matriz:        $(sed -n 's/.*ACCEL_MOUNT_MATRIX}="\(.*\)"/\1/p' "$MATRIX_RULE")"
+	return 0
+}
+
+# ---------------------------------------------------------------- calibrate
+#
+# Descobre empiricamente a ACCEL_MOUNT_MATRIX, sem depender de convenções de
+# eixo: testa as 8 matrizes possíveis (4 rotações x espelhado) com o tablet
+# em duas posições e fica com a única que lê "normal" na primeira e
+# "left-up" na segunda.
+
+MATRICES="1,0,0;0,1,0;0,0,1
+0,-1,0;1,0,0;0,0,1
+-1,0,0;0,-1,0;0,0,1
+0,1,0;-1,0,0;0,0,1
+-1,0,0;0,1,0;0,0,1
+0,1,0;1,0,0;0,0,1
+1,0,0;0,-1,0;0,0,1
+0,-1,0;-1,0,0;0,0,1"
+
+# apply_matrix <matriz>: grava a regra, recarrega o udev e reinicia o proxy
+apply_matrix() {
+	cat >"$MATRIX_RULE" <<EOF
+# Gerado por 'xun-sensors calibrate' em $(date '+%F %T')
+SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp", ENV{ACCEL_MOUNT_MATRIX}="$1"
+EOF
+	udevadm control --reload
+	udevadm trigger --action=change --sysname-match=fastrpc-adsp
+	udevadm settle --timeout=5
+	rc-service iio-sensor-proxy restart >/dev/null 2>&1
+	for _ in $(seq 15); do
+		has_accel && return 0
+		sleep 1
+	done
+	return 1
+}
+
+# read_orientation: orientação atual segundo o iio-sensor-proxy
+read_orientation() {
+	timeout 4 monitor-sensor --accel 2>/dev/null |
+		sed -n 's/.*orientation[: ]*\(changed: \)\{0,1\}\([a-z-]*\).*/\2/p' |
+		grep -E '^(normal|bottom-up|left-up|right-up)$' | tail -n1
+}
+
+# scan <posição>: lê a orientação com cada matriz; imprime "índice leitura"
+scan() {
+	i=0
+	echo "$MATRICES" | while read -r m; do
+		i=$((i + 1))
+		apply_matrix "$m" >/dev/null 2>&1
+		echo "$i $(read_orientation)"
+	done
+}
+
+cmd_calibrate() {
+	has_accel || die "o acelerômetro ainda não aparece; rode 'xun-sensors start' antes"
+	command -v monitor-sensor >/dev/null || die "monitor-sensor ausente (pacote iio-sensor-proxy)"
+	old=""
+	[ -e "$MATRIX_RULE" ] && old=$(cat "$MATRIX_RULE")
+
+	echo "Passo 1/2: segure o tablet EM PÉ, na vertical (retrato), com a tela"
+	echo "virada para você e a imagem do GNOME de cabeça para cima."
+	echo "Aperte Enter e não mexa por ~1 minuto."
+	read -r _
+	p1=$(scan)
+	echo "Passo 2/2: gire o tablet para a horizontal de modo que a borda"
+	echo "ESQUERDA da tela (no retrato) fique para CIMA."
+	echo "Aperte Enter e não mexa por ~1 minuto."
+	read -r _
+	p2=$(scan)
+
+	best=""
+	i=0
+	for m in $(echo "$MATRICES" | tr '\n' ' '); do
+		i=$((i + 1))
+		r1=$(echo "$p1" | sed -n "s/^$i //p")
+		r2=$(echo "$p2" | sed -n "s/^$i //p")
+		log "calibração: matriz $i ($m): retrato=$r1 esquerda-pra-cima=$r2"
+		if [ "$r1" = normal ] && [ "$r2" = left-up ]; then
+			best=$m
+			break
+		fi
+	done
+
+	if [ -n "$best" ]; then
+		apply_matrix "$best" >/dev/null 2>&1
+		log "matriz escolhida: $best (gravada em $MATRIX_RULE)"
+		echo "Pronto. Se quiser incluir no port, a matriz é: $best"
+		return 0
+	fi
+	# nenhuma combinou: volta ao estado anterior
+	if [ -n "$old" ]; then echo "$old" >"$MATRIX_RULE"; else rm -f "$MATRIX_RULE"; fi
+	udevadm control --reload
+	udevadm trigger --action=change --sysname-match=fastrpc-adsp
+	rc-service iio-sensor-proxy restart >/dev/null 2>&1
+	die "nenhuma matriz combinou (tablet mexeu?). Leituras no $LOG; tente de novo"
+}
+
+# --------------------------------------------------------------------- diag
+
+cmd_diag() {
+	out=/root/xun-sensors-diag-$(date +%Y%m%d-%H%M%S)
+	mkdir -p "$out"
+	cmd_status >"$out/status.txt" 2>&1
+	dmesg >"$out/dmesg.txt" 2>&1
+	cp "$LOG" "$out/" 2>/dev/null
+	find "$ROOT" -maxdepth 3 >"$out/tree.txt" 2>&1
+	ls -la /sys/class/remoteproc/ >"$out/remoteproc.txt" 2>&1
+	for r in /sys/class/remoteproc/remoteproc*; do
+		echo "$r: $(cat "$r/name" 2>/dev/null) $(cat "$r/state" 2>/dev/null)"
+	done >>"$out/remoteproc.txt"
+	udevadm info /dev/fastrpc-adsp >"$out/udev-fastrpc.txt" 2>&1
+	ps -ef 2>/dev/null | grep -E 'hexagonrpc|iio-sensor|rmtfs|tqftp' >"$out/ps.txt"
+	timeout 6 monitor-sensor >"$out/monitor-sensor.txt" 2>&1
+	cat /sys/devices/soc0/* >"$out/soc0.txt" 2>/dev/null
+	ls /dev/disk/by-partlabel >"$out/partitions.txt" 2>&1
+	cp /var/log/xun-sleep.log "$out/" 2>/dev/null
+	tar -czf "$out.tar.gz" -C /root "$(basename "$out")" && rm -rf "$out"
+	echo "diagnóstico: $out.tar.gz"
+}
+
+# --------------------------------------------------------------------- main
+
+[ "$(id -u)" = 0 ] || die "rode como root"
+mkdir -p "$STATE"
+
+case "${1:-}" in
+boot)
+	# no boot: respeita a configuração e roda em segundo plano para não
+	# atrasar o GNOME (a espera do SSC pode levar 2 min)
+	[ "$XUN_SENSORS" = 1 ] || exit 0
+	[ -e "$DISABLED" ] && { log "desativado ($DISABLED)"; exit 0; }
+	( cmd_start ) >/dev/null 2>&1 &
+	;;
+extract) shift; cmd_extract "$@" ;;
+start) shift; cmd_start "$@" ;;
+stop) cmd_stop ;;
+restart) cmd_stop; sleep 2; cmd_start ;;
+status) cmd_status ;;
+calibrate) cmd_calibrate ;;
+diag) cmd_diag ;;
+*)
+	sed -n '/^# Uso/,/^# Segurança/p' "$0" | sed '$d; s/^# \{0,1\}//'
+	exit 2
+	;;
+esac

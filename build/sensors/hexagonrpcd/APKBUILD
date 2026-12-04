@@ -1,0 +1,69 @@
+# hexagonrpcd para o Redmi Pad SE (xun).
+#
+# É o hexagonrpcd 0.4.0 do Alpine com UM patch a mais (0001): ele também
+# entrega ao ADSP o arquivo sensors/sns_reg_version ao lado do registro de
+# sensores. Sem esse arquivo o ADSP do SM6115/SM6225 tenta regenerar o
+# registro, não consegue gravar e o sensor "registry" nunca fica disponível
+# (comportamento documentado no Lenovo TB-J606F, mesmo SoC base "bengal").
+#
+# Patch, scripts OpenRC e regra udev vêm de:
+#   - aports do Alpine (hexagonrpcd 0.4.0-r3): *.initd, 10-fastrpc.rules, pre-install
+#   - j606f-postmarketos (MIT): 0001-rpcd-serve-sns_reg_version-next-to-the-registry.patch
+#
+# pkgrel alto de propósito: assim o `apk upgrade` não troca esta versão pela
+# do repositório oficial (que não tem o patch).
+#
+# Contributor: Dylan Van Assche <dylan@postmarketos.org>
+pkgname=hexagonrpcd
+pkgver=0.4.0
+pkgrel=50
+pkgdesc="Qualcomm HexagonFS daemon (xun: serve sns_reg_version)"
+url="https://github.com/linux-msm/hexagonrpc"
+arch="aarch64"
+license="GPL-3.0-or-later"
+makedepends="linux-headers meson"
+install="$pkgname.pre-install"
+subpackages="$pkgname-doc $pkgname-openrc $pkgname-udev"
+source="$pkgname-$pkgver.tar.gz::https://github.com/linux-msm/hexagonrpc/archive/refs/tags/v$pkgver.tar.gz
+	10-fastrpc.rules
+	$pkgname-adsp-rootpd.initd
+	$pkgname-adsp-sensorspd.initd
+	$pkgname-sdsp.initd
+	0001-rpcd-serve-sns_reg_version-next-to-the-registry.patch
+	"
+builddir="$srcdir/hexagonrpc-$pkgver"
+
+build() {
+	abuild-meson -Db_lto=true . output
+	meson compile -C output
+}
+
+check() {
+	meson test -C output
+}
+
+package() {
+	DESTDIR="$pkgdir" meson install --no-rebuild -C output
+
+	# /dev/fastrpc-* pertence ao usuário fastrpc (criado no pre-install)
+	install -Dm644 "$srcdir"/10-fastrpc.rules -t "$pkgdir"/usr/lib/udev/rules.d/
+
+	install -Dm755 "$srcdir"/$pkgname-adsp-rootpd.initd "$pkgdir"/etc/init.d/$pkgname-adsp-rootpd
+	install -Dm755 "$srcdir"/$pkgname-adsp-sensorspd.initd "$pkgdir"/etc/init.d/$pkgname-adsp-sensorspd
+	install -Dm755 "$srcdir"/$pkgname-sdsp.initd "$pkgdir"/etc/init.d/$pkgname-sdsp
+}
+
+udev() {
+	pkgdesc="$pkgdesc (udev rules)"
+	install_if="$pkgname=$pkgver-r$pkgrel udev"
+	amove usr/lib/udev
+}
+
+sha512sums="
+18ebe4beeed97018243bec5043b8395c07c76f1174085e41a32648fd481485076fefffa091700ca1f72163687405456e5537aa538bc4f08fecacb3f83e3a82d8  hexagonrpcd-0.4.0.tar.gz
+f931cf5f901a7c17ffb0eb194b5de2c532fd238692898bf264c484b13b93119c9727bd8f8daf6a7d1668cc9108a9a0662231d300c6f1376e3e4edd3ce41d235d  10-fastrpc.rules
+934fda348f8b8896d15fa892e81e6dea022144c9bfcb557c0938898ac452ee3ab6a39f7ceaa54ede2ea78711f3516375c01746f8c55d1acec5ec1f1d9c9f816b  hexagonrpcd-adsp-rootpd.initd
+429f4f76e527b4289f95628603e4cee8b8d048d9a2a594ee367e5765b7554f494848c1f1aa0a7da84c193a698cd885e9325323fb6239293f1718775015cd3df0  hexagonrpcd-adsp-sensorspd.initd
+c88d3a813aa92298c3585c33111389c7175c67240497f2aeeb413228ccd8b991ed2e5edd2ffd4603389cfc9c8af6dfc5cd4c94c9979919e3efdd5bd5f547c9bd  hexagonrpcd-sdsp.initd
+ba5fc7f50633671205d9772e8dc0ab41b3210d8dde77f31cca956fb52f8d03d0840bca59651da116fa53c8973913b12145b094635d76ae619cdda6cc40612318  0001-rpcd-serve-sns_reg_version-next-to-the-registry.patch
+"

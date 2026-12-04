@@ -1,0 +1,6 @@
+#!/bin/sh
+# Sensores (acelerômetro/luz) via ADSP: hexagonrpcd + libssc + iio-sensor-proxy.
+# Depois do 50-gnome (precisa do D-Bus) e do 60-modem. O xun-sensors roda em
+# segundo plano e respeita /etc/xun/sensors.conf; detalhes em docs/SENSORS.md.
+[ -x /usr/bin/xun-sensors ] && /usr/bin/xun-sensors boot
+exit 0
