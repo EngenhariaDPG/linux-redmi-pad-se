@@ -42,8 +42,8 @@ não afeta a rotação.
 Não regrava nada e mantém seus dados. No tablet, como root e com Wi-Fi:
 
 ```sh
-git clone https://github.com/EngenhariaDPG/redmi-pad-se-linux
-cd redmi-pad-se-linux
+git clone https://github.com/EngenhariaDPG/linux-redmi-pad-se
+cd linux-redmi-pad-se
 sh build/sensors/install-on-tablet.sh
 ```
 

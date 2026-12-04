@@ -4,8 +4,8 @@
 #
 # No tablet, como root, com Wi-Fi conectado:
 #
-#   git clone https://github.com/EngenhariaDPG/redmi-pad-se-linux
-#   cd redmi-pad-se-linux && sh build/sensors/install-on-tablet.sh
+#   git clone https://github.com/EngenhariaDPG/linux-redmi-pad-se
+#   cd linux-redmi-pad-se && sh build/sensors/install-on-tablet.sh
 #
 # Ou do PC, pelo cabo USB (o tablet responde em 172.16.42.1):
 #
@@ -22,7 +22,7 @@
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)       # build/sensors
 BUILD=$(dirname "$HERE")                   # build
-REPO=${XUN_REPO:-EngenhariaDPG/redmi-pad-se-linux}
+REPO=${XUN_REPO:-EngenhariaDPG/linux-redmi-pad-se}
 RELEASE_TAG=${XUN_RELEASE_TAG:-sensores}
 
 [ "$(id -u)" = 0 ] || { echo "rode como root"; exit 1; }
